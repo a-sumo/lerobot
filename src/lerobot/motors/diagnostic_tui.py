@@ -340,9 +340,19 @@ def _run_mech_test_motor(bus: FeetechMotorsBus, motor_name: str) -> dict:
         if start_pos is None:
             return {"error": "cannot read position"}
 
-        goal = start_pos + MECH_TEST_TICKS
-        if goal > MAX_POS:
+        # Read EEPROM range limits so we stay within the calibrated range
+        pos_min = _read_safe(bus, "Min_Position_Limit", motor_name) or 0
+        pos_max = _read_safe(bus, "Max_Position_Limit", motor_name) or MAX_POS
+
+        # Pick a direction that stays within limits
+        if start_pos + MECH_TEST_TICKS <= pos_max:
+            goal = start_pos + MECH_TEST_TICKS
+        elif start_pos - MECH_TEST_TICKS >= pos_min:
             goal = start_pos - MECH_TEST_TICKS
+        else:
+            # Range is very narrow; move toward the midpoint of the range
+            mid = (pos_min + pos_max) // 2
+            goal = mid
 
         # Configure motor for position control
         bus.disable_torque(motor_name)

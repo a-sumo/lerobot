@@ -37,9 +37,9 @@ Motors that were expected but didn't respond show up in red as `MISSING`. Unknow
 
 Requires pressing `Enter` to start. Configures each responding motor for position control (sets `Operating_Mode` to POSITION, `Acceleration` to 254), then tests one at a time:
 
-1. Reads the current position
+1. Reads the current position and EEPROM min/max position limits
 2. Enables torque
-3. Commands +150 ticks (~13° of movement)
+3. Commands +150 ticks (~13° of movement), choosing a direction that stays within the calibrated range
 4. Polls position and load until the motor reaches the goal or times out (2s)
 5. Returns the motor to its original position
 6. Disables torque
@@ -106,7 +106,6 @@ lerobot-diagnose --port=/dev/tty.usbmodem58760431551 --log=/path/to/file.jsonl
 ```
 
 Each line is a JSON object with a timestamp and event type (`bus_scan`, `mech_results`, `calib_eeprom`, `session_start`, `session_end`). Useful for sharing diagnostic results or reading programmatically.
-
 ## Examples
 
 Diagnose a follower arm with motors 4 and 5 not responding:
