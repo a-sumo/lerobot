@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>SO-101 Point &amp; Shoot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #000;
+    --sim-bg: #050508;
+    --border: #2a2a2e;
+    --text: #e0e0e0;
+    --text-dim: #6a6a7a;
+    --white: #fff;
+    --blue: #61afef;
+    --amber: #e08818;
+    --red: #e03020;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: 'JetBrains Mono', monospace; font-size: 13px; overflow: hidden; }
+  #canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+
+  #hud {
+    position: fixed; top: 12px; left: 12px; z-index: 10;
+    background: var(--sim-bg); border: 1px solid var(--border); padding: 10px 14px;
+    font-size: 11px; min-width: 280px;
+  }
+  #hud h3 { color: var(--white); margin-bottom: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+  #hud .row { margin: 3px 0; }
+  #hud .label { color: var(--text-dim); }
+  #hud .val { color: var(--blue); }
+  #hud .phase { color: var(--amber); font-weight: 700; }
+
+  #prompt {
+    position: fixed; bottom: 40px; left: 50%; transform: translateX(-50%);
+    z-index: 20; text-align: center; font-size: 16px; color: var(--white);
+    text-shadow: 0 2px 8px #000; pointer-events: none; transition: opacity 0.3s;
+  }
+  #prompt.dim { opacity: 0.3; }
+
+  #log {
+    position: fixed; bottom: 12px; left: 12px; z-index: 10;
+    background: var(--sim-bg); border: 1px solid var(--border); padding: 8px 12px;
+    font-size: 10px; max-width: 360px; max-height: 140px; overflow-y: auto;
+    color: var(--text-dim); line-height: 1.5; white-space: pre-wrap;
+    scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+  }
+  #log .ok { color: var(--blue); }
+  #log .hit { color: var(--amber); font-weight: 700; }
+  #log .fire { color: var(--red); font-weight: 700; }
+
+  #score {
+    position: fixed; top: 12px; right: 12px; z-index: 10;
+    background: var(--sim-bg); border: 1px solid var(--border); padding: 10px 16px;
+    font-size: 14px; text-align: center;
+  }
+  #score .big { font-size: 28px; font-weight: 700; color: var(--amber); }
+  #score .label { font-size: 9px; color: var(--text-dim); letter-spacing: 0.1em; text-transform: uppercase; }
+
+  #speed-control {
+    position: fixed; top: 80px; right: 12px; z-index: 10;
+    background: var(--sim-bg); border: 1px solid var(--border); padding: 8px 12px;
+    font-size: 10px;
+  }
+  #speed-control .label { color: var(--text-dim); font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; }
+  #speed-control input { width: 80px; accent-color: var(--amber); vertical-align: middle; }
+  #speed-control .val { color: var(--amber); font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="hud">
+  <h3>Point &amp; Shoot</h3>
+  <div class="row"><span class="label">phase: </span><span class="phase" id="phase-val">IDLE</span></div>
+  <div class="row"><span class="label">ee: </span><span class="val" id="ee-val">--</span></div>
+  <div class="row"><span class="label">target: </span><span class="val" id="tgt-val">--</span></div>
+  <div class="row"><span class="label">ball: </span><span class="val" id="ball-val">--</span></div>
+  <div class="row"><span class="label">hw: </span><span class="val" id="hw-val">disconnected</span></div>
+</div>
+<div id="score">
+  <div class="label">shots</div>
+  <div class="big" id="score-val">0</div>
+</div>
+<div id="speed-control">
+  <div class="label">launch speed</div>
+  <input type="range" id="speed-slider" min="0.5" max="5" step="0.1" value="2.0">
+  <span class="val" id="speed-val">2.0 m/s</span>
+</div>
+<div id="prompt">Click on the ground to set a target</div>
+<div id="log"></div>
+<canvas id="canvas"></canvas>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.171.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.171.0/examples/jsm/",
+    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.171.0/examples/jsm/",
+    "urdf-loader": "https://cdn.jsdelivr.net/npm/urdf-loader@0.12.4/src/URDFLoader.js"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import URDFLoader from 'urdf-loader';
+
+// ---- Config ----
+const URDF_PATH = 'so101_new_calib.urdf';
+const MESH_BASE = './';
+const TABLE_Y = 0.001;
+const BALL_RADIUS = 0.02;
+const GRAVITY = -9.81;
+
+const JOINTS = [
+  { name: 'shoulder_pan', default: 0 },
+  { name: 'shoulder_lift', default: 0 },
+  { name: 'elbow_flex', default: 0 },
+  { name: 'wrist_flex', default: 0 },
+  { name: 'wrist_roll', default: 0 },
+  { name: 'gripper', default: 0.5 },
+];
+
+const IK_JOINTS = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll'];
+const EPS = 0.001;
+
+const POSES = {
+  home: {
+    shoulder_pan: -0.2, shoulder_lift: -0.6, elbow_flex: 0.7,
+    wrist_flex: 0.1, wrist_roll: 0, gripper: 0.5,
+  },
+};
+
+// ---- State ----
+let robot = null;
+let scene, camera, renderer, controls;
+let ballMesh = null;
+let ballTrail = [];
+let eeMarker = null;
+let targetMarker = null;
+let targetPos = null;  // THREE.Vector3 or null
+let aimLine = null;
+
+// Ball
+let ballPos = new THREE.Vector3();
+let ballVel = new THREE.Vector3();
+let ballActive = false;
+
+// Phase: IDLE → AIMING → FIRING → BALL_FLYING → IDLE
+let phase = 'IDLE';
+let phaseTimer = 0;
+let shotCount = 0;
+let aimSteps = 0;
+
+// Launch speed
+let launchSpeed = 2.0;
+
+const phaseEl = document.getElementById('phase-val');
+const ballEl = document.getElementById('ball-val');
+const eeEl = document.getElementById('ee-val');
+const tgtEl = document.getElementById('tgt-val');
+const scoreEl = document.getElementById('score-val');
+const promptEl = document.getElementById('prompt');
+const logEl = document.getElementById('log');
+const hwEl = document.getElementById('hw-val');
+const speedSlider = document.getElementById('speed-slider');
+const speedVal = document.getElementById('speed-val');
+
+speedSlider.addEventListener('input', () => {
+  launchSpeed = parseFloat(speedSlider.value);
+  speedVal.textContent = launchSpeed.toFixed(1) + ' m/s';
+});
+
+function log(html) {
+  logEl.innerHTML += html + '\n';
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function setPhase(p) { phase = p; phaseTimer = 0; phaseEl.textContent = p; }
+
+// ---- Scene ----
+function initScene() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0a0f);
+
+  camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.01, 10);
+  camera.position.set(0.25, 0.55, 0.80);
+  camera.lookAt(0.25, 0.10, 0.0);
+
+  const canvas = document.getElementById('canvas');
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.2;
+
+  controls = new OrbitControls(camera, canvas);
+  controls.target.set(0.25, 0.10, 0.0);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+
+  scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+  const dir = new THREE.DirectionalLight(0xffffff, 1.2);
+  dir.position.set(0.5, 1, 0.5);
+  scene.add(dir);
+  scene.add(new THREE.DirectionalLight(0xa0a0a0, 0.4).translateX(-0.5).translateY(0.5).translateZ(-0.5));
+
+  // Table
+  const table = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.2, 1.0),
+    new THREE.MeshStandardMaterial({ color: 0x1a1a22, roughness: 0.8 })
+  );
+  table.rotation.x = -Math.PI / 2;
+  table.position.set(0.30, TABLE_Y, 0.0);
+  table.name = 'ground';
+  scene.add(table);
+
+  // Ground
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(4, 4),
+    new THREE.MeshStandardMaterial({ color: 0x050508, roughness: 0.9 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.y = -0.001;
+  ground.name = 'ground';
+  scene.add(ground);
+
+  scene.add(new THREE.GridHelper(1.5, 30, 0x2a2a2e, 0x1a1a1e));
+  scene.add(new THREE.AxesHelper(0.08));
+
+  // Ball
+  ballMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(BALL_RADIUS, 16, 16),
+    new THREE.MeshStandardMaterial({ color: 0xe03020, roughness: 0.3, metalness: 0.1 })
+  );
+  ballMesh.visible = false;
+  scene.add(ballMesh);
+
+  // EE marker
+  eeMarker = new THREE.Mesh(
+    new THREE.SphereGeometry(0.006, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xff4040 })
+  );
+  eeMarker.visible = false;
+  scene.add(eeMarker);
+
+  // Target marker (ring + vertical line)
+  const targetGroup = new THREE.Group();
+  const ring = new THREE.Mesh(
+    new THREE.RingGeometry(0.03, 0.04, 24),
+    new THREE.MeshBasicMaterial({ color: 0xe03020, side: THREE.DoubleSide })
+  );
+  ring.rotation.x = -Math.PI / 2;
+  targetGroup.add(ring);
+  const innerRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.008, 0.012, 16),
+    new THREE.MeshBasicMaterial({ color: 0xe03020, side: THREE.DoubleSide })
+  );
+  innerRing.rotation.x = -Math.PI / 2;
+  targetGroup.add(innerRing);
+  // Vertical pole
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.002, 0.002, 0.15, 6),
+    new THREE.MeshBasicMaterial({ color: 0xe03020 })
+  );
+  pole.position.y = 0.075;
+  targetGroup.add(pole);
+  targetGroup.visible = false;
+  scene.add(targetGroup);
+  targetMarker = targetGroup;
+
+  // Aim line (dashed line from EE to target)
+  const aimGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+  aimLine = new THREE.Line(aimGeo, new THREE.LineDashedMaterial({
+    color: 0xe08818, dashSize: 0.02, gapSize: 0.01
+  }));
+  aimLine.visible = false;
+  scene.add(aimLine);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+}
+
+// ---- URDF ----
+function loadURDF() {
+  return new Promise((resolve, reject) => {
+    const loader = new URDFLoader(new THREE.LoadingManager());
+    loader.workingPath = MESH_BASE;
+    const defaultLoadMesh = loader.loadMeshCb;
+    loader.loadMeshCb = (path, manager, onComplete) => {
+      defaultLoadMesh(path, manager, (obj, err) => {
+        if (obj) {
+          const isServo = path.includes('sts3215');
+          obj.traverse(c => {
+            if (c.isMesh) {
+              c.material = new THREE.MeshStandardMaterial({
+                color: isServo ? 0x1a1a1a : 0x2a2a2a,
+                roughness: isServo ? 0.4 : 0.5,
+                metalness: isServo ? 0.3 : 0.2,
+              });
+            }
+          });
+        }
+        onComplete(obj, err);
+      });
+    };
+    loader.load(URDF_PATH, resolve, null, reject);
+  });
+}
+
+// ---- IK ----
+const _eePos = new THREE.Vector3();
+
+function getEEPos() {
+  const frame = robot?.frames?.['gripper_frame_link'];
+  if (!frame) return null;
+  frame.getWorldPosition(_eePos);
+  return _eePos;
+}
+
+function computeJacobian() {
+  const baseEE = getEEPos().clone();
+  const J = [];
+  for (const jname of IK_JOINTS) {
+    const joint = robot.joints[jname];
+    const orig = joint.angle;
+    robot.setJointValue(jname, orig + EPS);
+    robot.updateMatrixWorld(true);
+    const newEE = getEEPos().clone();
+    J.push(new THREE.Vector3().subVectors(newEE, baseEE).divideScalar(EPS));
+    robot.setJointValue(jname, orig);
+  }
+  robot.updateMatrixWorld(true);
+  return J;
+}
+
+function ikStep(targetDir, stepSize) {
+  const J = computeJacobian();
+  const dx = targetDir.clone().normalize().multiplyScalar(stepSize);
+  const dq = IK_JOINTS.map((_, i) => J[i].dot(dx));
+  const actualDx = new THREE.Vector3();
+  dq.forEach((d, i) => actualDx.addScaledVector(J[i], d));
+  const mag = actualDx.length();
+  const scale = mag > 1e-6 ? stepSize / mag : 0;
+  const deltas = {};
+  IK_JOINTS.forEach((name, i) => {
+    const d = dq[i] * scale;
+    if (Math.abs(d) > 1e-6) deltas[name] = d;
+  });
+  return deltas;
+}
+
+// Move EE one step toward target, return distance
+function aimStep(target, step) {
+  const eePos = getEEPos();
+  if (!eePos) return 999;
+  const gap = new THREE.Vector3().subVectors(target, eePos);
+  const dist = gap.length();
+  if (dist < 0.01) return dist;
+  const deltas = ikStep(gap.normalize(), Math.min(step, dist));
+  for (const [jname, delta] of Object.entries(deltas)) {
+    const joint = robot?.joints?.[jname];
+    if (!joint) continue;
+    robot.setJointValue(jname, Math.max(joint.limit.lower, Math.min(joint.limit.upper, joint.angle + delta)));
+  }
+  robot.updateMatrixWorld(true);
+  return dist;
+}
+
+// Get current joint angles as object
+function getCurrentJoints() {
+  const j = {};
+  for (const jd of JOINTS) {
+    if (robot?.joints?.[jd.name]) j[jd.name] = robot.joints[jd.name].angle;
+  }
+  return j;
+}
+
+// ---- Ball Physics ----
+function fireBall(fromPos, towardPos, speed) {
+  ballPos.copy(fromPos);
+  const dir = new THREE.Vector3().subVectors(towardPos, fromPos).normalize();
+  ballVel.copy(dir).multiplyScalar(speed);
+  ballActive = true;
+  ballMesh.visible = true;
+  clearTrail();
+}
+
+function stepBall(dt) {
+  if (!ballActive) return;
+  ballVel.y += GRAVITY * dt;
+  ballPos.addScaledVector(ballVel, dt);
+  ballMesh.position.copy(ballPos);
+  if (phaseTimer % 2 === 0) addTrailDot(ballPos.clone());
+
+  // Floor
+  if (ballPos.y < BALL_RADIUS) {
+    ballPos.y = BALL_RADIUS;
+    ballVel.y *= -0.3;
+    if (Math.abs(ballVel.y) < 0.1) {
+      ballVel.y = 0;
+      ballVel.x *= 0.9;
+      ballVel.z *= 0.9;
+      if (ballVel.length() < 0.03) {
+        ballActive = false;
+        // Check if near target
+        if (targetPos) {
+          const hitDist = new THREE.Vector3(ballPos.x, 0, ballPos.z)
+            .distanceTo(new THREE.Vector3(targetPos.x, 0, targetPos.z));
+          if (hitDist < 0.06) {
+            log(`<span class="hit">HIT! ${(hitDist*100).toFixed(0)}cm from center</span>`);
+          } else {
+            log(`<span class="ok">Missed by ${(hitDist*100).toFixed(0)}cm</span>`);
+          }
+        }
+      }
+    }
+  }
+  // Out of bounds
+  if (Math.abs(ballPos.x) > 2 || Math.abs(ballPos.z) > 2) {
+    ballActive = false;
+  }
+}
+
+// ---- Trail ----
+const TRAIL_MAX = 100;
+const trailMat = new THREE.MeshBasicMaterial({ color: 0xe03020, transparent: true, opacity: 0.12 });
+const trailGeo = new THREE.SphereGeometry(0.004, 6, 6);
+
+function addTrailDot(pos) {
+  const dot = new THREE.Mesh(trailGeo, trailMat);
+  dot.position.copy(pos);
+  scene.add(dot);
+  ballTrail.push(dot);
+  if (ballTrail.length > TRAIL_MAX) scene.remove(ballTrail.shift());
+}
+
+function clearTrail() {
+  for (const dot of ballTrail) scene.remove(dot);
+  ballTrail = [];
+}
+
+// ---- Bridge ----
+let bridgeWs = null;
+let bridgeConnected = false;
+
+function connectBridge() {
+  const url = new URLSearchParams(location.search).get('bridge') || 'ws://localhost:8097/ws';
+  try { bridgeWs = new WebSocket(url); } catch (e) { return; }
+
+  bridgeWs.onopen = () => {
+    bridgeConnected = true;
+    hwEl.textContent = 'connected';
+    hwEl.style.color = '#5a9a64';
+    log('<span class="ok">Bridge connected</span>');
+  };
+
+  bridgeWs.onmessage = (e) => {
+    try {
+      const msg = JSON.parse(e.data);
+      if (msg.event === 'arm_state' && msg.joints_rad && robot) {
+        lastRealJoints = msg.joints_rad;
+        // Always mirror real arm in sim (digital twin)
+        for (const [jname, rad] of Object.entries(msg.joints_rad)) {
+          if (robot.joints[jname]) robot.setJointValue(jname, rad);
+        }
+        robot.updateMatrixWorld(true);
+      }
+    } catch (err) {}
+  };
+
+  bridgeWs.onclose = () => {
+    bridgeConnected = false;
+    hwEl.textContent = 'disconnected';
+    hwEl.style.color = '';
+    setTimeout(connectBridge, 3000);
+  };
+  bridgeWs.onerror = () => bridgeWs?.close();
+}
+
+function sendCommand(jointsRad) {
+  if (!bridgeWs || bridgeWs.readyState !== WebSocket.OPEN) return;
+  bridgeWs.send(JSON.stringify({ event: 'command', joints_rad: jointsRad }));
+}
+
+// ---- Click to set target ----
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+
+function onCanvasClick(e) {
+  // Ignore clicks on UI elements
+  if (e.target !== document.getElementById('canvas')) return;
+
+  // Raycast to find ground intersection
+  const rect = renderer.domElement.getBoundingClientRect();
+  mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+  raycaster.setFromCamera(mouse, camera);
+
+  // Intersect with horizontal plane at y=TABLE_Y
+  const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -TABLE_Y);
+  const hit = new THREE.Vector3();
+  raycaster.ray.intersectPlane(plane, hit);
+
+  if (!hit) return;
+
+  // Set target
+  targetPos = hit.clone();
+  // Raise target slightly for the aim point (ball should arc toward ground target)
+  targetMarker.position.copy(targetPos);
+  targetMarker.visible = true;
+  tgtEl.textContent = `(${hit.x.toFixed(2)}, ${hit.y.toFixed(2)}, ${hit.z.toFixed(2)})`;
+
+  log(`<span class="ok">Target set at (${hit.x.toFixed(2)}, ${hit.z.toFixed(2)})</span>`);
+
+  // Start aiming (always allowed — interrupts any phase)
+  startAiming();
+}
+
+// ---- Aiming: compute IK instantly, send once, wait for real arm ----
+let targetJointsRad = null;  // IK solution we're waiting for the real arm to reach
+let lastRealJoints = {};     // latest joint angles from bridge
+
+function startAiming() {
+  setPhase('AIMING');
+  clearTrail();
+  ballMesh.visible = false;
+  ballActive = false;
+  promptEl.textContent = 'Aiming...';
+  promptEl.classList.add('dim');
+
+  // Compute IK target instantly (run all steps synchronously)
+  const armBase = new THREE.Vector3(0, 0.06, 0);
+  const toTarget = new THREE.Vector3().subVectors(targetPos, armBase).normalize();
+  const aimPos = armBase.clone().addScaledVector(toTarget, 0.18);
+  aimPos.y = Math.max(aimPos.y, 0.18);
+
+  for (let i = 0; i < 120; i++) {
+    const dist = aimStep(aimPos, 0.03);
+    if (dist < 0.01) break;
+  }
+
+  // Save the IK solution and send it to the real arm once
+  targetJointsRad = getCurrentJoints();
+  sendCommand(targetJointsRad);
+
+  // Now the sim will mirror real arm positions until it arrives (handled in onmessage)
+}
+
+function checkArmArrived() {
+  // Check if real arm joints are close enough to the target
+  if (!targetJointsRad || Object.keys(lastRealJoints).length === 0) return false;
+  let maxErr = 0;
+  for (const [name, target] of Object.entries(targetJointsRad)) {
+    if (name === 'gripper') continue;
+    const real = lastRealJoints[name] ?? 0;
+    maxErr = Math.max(maxErr, Math.abs(target - real));
+  }
+  return maxErr < 0.08;  // ~4.5 degrees tolerance
+}
+
+function updateAiming() {
+  updateAimLine();
+  phaseTimer++;
+
+  // Fire once real arm has settled (or timeout after 3 seconds)
+  if (checkArmArrived() || phaseTimer > 180) {
+    fire();
+  }
+}
+
+function fire() {
+  const eePos = getEEPos()?.clone();
+  if (!eePos || !targetPos) return;
+
+  fireBall(eePos, targetPos, launchSpeed);
+  shotCount++;
+  scoreEl.textContent = shotCount;
+  setPhase('BALL_FLYING');
+  promptEl.textContent = 'Click to set new target';
+  promptEl.classList.remove('dim');
+  aimLine.visible = false;
+
+  log(`<span class="fire">FIRE! speed=${launchSpeed.toFixed(1)} m/s</span>`);
+}
+
+function updateAimLine() {
+  const eePos = getEEPos();
+  if (!eePos || !targetPos) { aimLine.visible = false; return; }
+
+  const positions = aimLine.geometry.attributes.position;
+  positions.setXYZ(0, eePos.x, eePos.y, eePos.z);
+  positions.setXYZ(1, targetPos.x, targetPos.y, targetPos.z);
+  positions.needsUpdate = true;
+  aimLine.geometry.computeBoundingSphere();
+  aimLine.computeLineDistances();
+  aimLine.visible = true;
+}
+
+// ---- Game loop ----
+function updatePhase(dt) {
+  phaseTimer++;
+
+  if (phase === 'AIMING') {
+    updateAiming();
+  } else if (phase === 'BALL_FLYING') {
+    stepBall(dt);
+    if (!ballActive) {
+      setPhase('IDLE');
+    }
+  }
+}
+
+// ---- HUD ----
+function updateHUD() {
+  const eePos = getEEPos();
+  if (eePos) {
+    eeEl.textContent = `(${eePos.x.toFixed(3)}, ${eePos.y.toFixed(3)}, ${eePos.z.toFixed(3)})`;
+    eeMarker.position.copy(eePos);
+    eeMarker.visible = true;
+  }
+  if (ballActive) {
+    ballEl.textContent = `(${ballPos.x.toFixed(2)}, ${ballPos.y.toFixed(2)}, ${ballPos.z.toFixed(2)}) v=${ballVel.length().toFixed(1)}`;
+  } else {
+    ballEl.textContent = '--';
+  }
+}
+
+// ---- Animate ----
+let lastTime = 0;
+
+function animate(time) {
+  requestAnimationFrame(animate);
+  const dt = Math.min((time - lastTime) / 1000, 0.05);
+  lastTime = time;
+
+  controls.update();
+  updatePhase(dt);
+  updateHUD();
+
+  // Pulse target marker
+  if (targetMarker.visible) {
+    const s = 1.0 + 0.15 * Math.sin(time * 0.005);
+    targetMarker.scale.setScalar(s);
+  }
+
+  renderer.render(scene, camera);
+}
+
+// ---- Init ----
+async function init() {
+  log('<span class="ok">Loading...</span>');
+  initScene();
+
+  robot = await loadURDF();
+  robot.rotation.x = -Math.PI / 2;
+  scene.add(robot);
+
+  for (const j of JOINTS) {
+    if (robot.joints[j.name]) robot.setJointValue(j.name, j.default);
+  }
+  robot.updateMatrixWorld(true);
+
+  connectBridge();
+
+  document.getElementById('canvas').addEventListener('click', onCanvasClick);
+
+  log('<span class="ok">Ready. Click on the ground to aim and shoot.</span>');
+  animate(0);
+}
+
+init().catch(err => {
+  log(`<span class="fire">Error: ${err.message}</span>`);
+  console.error(err);
+});
+</script>
+</body>
+</html>
